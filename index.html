@@ -943,6 +943,85 @@ function viewLive(){
   </div>`;
 }
 
+/* ---------------- frame times ---------------- */
+const MAXF=60*60000, MINF=45000;
+function frameTimes(n){
+  const fr=n.frames, out=[];
+  fr.forEach((f,i)=>{
+    const G=(n.games||{})[f.g]||{};
+    let st = i>0 ? fr[i-1].t : null;
+    if(G.t0 && (st==null || G.t0>st)) st=G.t0;
+    let d = (st!=null && f.t) ? f.t-st : null;
+    if(d!=null && (d<MINF || d>MAXF)) d=null;
+    out.push(d);
+  });
+  return out;
+}
+const mins=ms=>ms/60000;
+const fmtM=ms=>{ const m=Math.round(ms/60000); return m<60?`${m} min`:`${Math.floor(m/60)}h ${m%60}m`; };
+const avgOf=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:0;
+function paceStats(n){
+  const ft=frameTimes(n), fr=n.frames, idx=fr.map((f,i)=>i).filter(i=>ft[i]!=null);
+  if(idx.length<3) return null;
+  const byWin=[0,1].map(p=>idx.filter(i=>fr[i].w===p).map(i=>ft[i]));
+  const longest=[...idx].sort((a,b)=>ft[b]-ft[a]).slice(0,3);
+  const quickest=[...idx].sort((a,b)=>ft[a]-ft[b])[0];
+  // longer-than-average frames: who won them
+  const avg=avgOf(idx.map(i=>ft[i]));
+  const long=idx.filter(i=>ft[i]>avg*1.25), longWins=[0,1].map(p=>long.filter(i=>fr[i].w===p).length);
+  // per game: pace before/after each player's biggest lead
+  const games=gamesOf(n).map(g=>{
+    const gi=fr.map((f,i)=>i).filter(i=>fr[i].g===g); if(gi.length<4) return null;
+    const G=n.games[g]||{}; let sc=[...(G.start||[0,0])], best={m:0};
+    gi.forEach((i,k)=>{ sc[fr[i].w]++; const m=sc[0]-sc[1]; if(Math.abs(m)>Math.abs(best.m)) best={m, k, at:[...sc]}; });
+    let swing=null;
+    if(Math.abs(best.m)>=3 && best.k<gi.length-2){
+      const before=gi.slice(0,best.k+1).filter(i=>ft[i]!=null).map(i=>ft[i]);
+      const afterI=gi.slice(best.k+1), after=afterI.filter(i=>ft[i]!=null).map(i=>ft[i]);
+      if(before.length>=2 && after.length>=2){
+        const leader=best.m>0?0:1;
+        swing={leader, at:best.at, before:avgOf(before), after:avgOf(after), n:afterI.length, chaserWon:afterI.filter(i=>fr[i].w===1-leader).length};
+      }
+    }
+    const t=gi.filter(i=>ft[i]!=null), h=Math.floor(t.length/2);
+    return {g, avg:avgOf(t.map(i=>ft[i])), first:avgOf(t.slice(0,h).map(i=>ft[i])), second:avgOf(t.slice(h).map(i=>ft[i])), swing};
+  }).filter(Boolean);
+  return {ft, idx, avg, byWin, longest, quickest, longWins, long:long.length, games};
+}
+function paceCard(n){
+  const P=paceStats(n); if(!P) return '';
+  const ft=P.ft, fr=n.frames, W=340, H=150, pl=26, pb=22, pt=14;
+  const mx=Math.max(10, ...P.idx.map(i=>mins(ft[i])));
+  const bw=(W-pl-4)/fr.length, Y=v=>pt+(mx-v)*(H-pt-pb)/mx;
+  let svg=`<svg viewBox="0 0 ${W} ${H}" style="width:100%;display:block">`;
+  [0,mx/2,mx].forEach(v=>svg+=`<line x1="${pl}" x2="${W}" y1="${Y(v)}" y2="${Y(v)}" stroke="#2c4a3b" stroke-dasharray="2 4"/><text x="${pl-4}" y="${Y(v)}" fill="#869a8f" font-size="9" text-anchor="end" dominant-baseline="middle">${Math.round(v)}m</text>`);
+  svg+=`<line x1="${pl}" x2="${W}" y1="${Y(mins(P.avg))}" y2="${Y(mins(P.avg))}" stroke="#f2c94c" stroke-opacity=".6"/>`;
+  let lastG=null;
+  fr.forEach((f,i)=>{ const x=pl+i*bw+1, w=Math.max(2,bw-2);
+    if(lastG && f.g!==lastG) svg+=`<line x1="${x-1}" x2="${x-1}" y1="${pt}" y2="${H-pb}" stroke="#869a8f" stroke-width="1"/>`;
+    lastG=f.g;
+    if(ft[i]==null){ svg+=`<text x="${x+w/2}" y="${H-pb-3}" fill="#869a8f" font-size="8" text-anchor="middle">–</text>`; return; }
+    const y=Y(mins(ft[i])), h=H-pb-y, r=Math.min(3,w/2,h);
+    svg+=`<path d="M${x},${H-pb} V${y+r} Q${x},${y} ${x+r},${y} H${x+w-r} Q${x+w},${y} ${x+w},${y+r} V${H-pb} Z" fill="${f.w?'#3E8FD6':'#C4851A'}"><title>Frame ${i+1}: ${fmtM(ft[i])}, won by ${S.names[f.w]}</title></path>`;
+    if(fr.length<=16) svg+=`<text x="${x+w/2}" y="${y-3}" fill="#c3cdc6" font-size="8" text-anchor="middle">${Math.round(mins(ft[i]))}</text>`;
+  });
+  fr.forEach((f,i)=>{ if(fr.length<=16 || (i+1)%5===0) svg+=`<text x="${pl+i*bw+bw/2}" y="${H-8}" fill="#869a8f" font-size="8" text-anchor="middle">${i+1}</text>`; });
+  svg+=`</svg>`;
+  const row=(l,a,b)=>`<tr><td>${l}</td><td>${a}</td><td>${b}</td></tr>`;
+  const aw=p=>P.byWin[p].length?fmtM(avgOf(P.byWin[p])):'–';
+  const lines=[];
+  P.games.forEach(G=>{ if(G.swing){ const s=G.swing; lines.push(`${GL(G.g)}: once ${N(s.leader)} went ${Math.max(...s.at)}–${Math.min(...s.at)} up, frames went from <b>${fmtM(s.before)}</b> to <b>${fmtM(s.after)}</b> on average, and ${N(1-s.leader)} won ${s.chaserWon} of the next ${s.n}.`); }
+    else if(G.first && G.second && Math.abs(G.second-G.first)>2*60000) lines.push(`${GL(G.g)}: frames ${G.second>G.first?'slowed':'sped up'} from ${fmtM(G.first)} in the first half to ${fmtM(G.second)} in the second.`); });
+  return `<div class="card"><div class="row between"><h3 style="margin:0">⏱ Frame times</h3><span class="muted" style="font-size:11px">avg ${fmtM(P.avg)} · gold line</span></div>
+    <div style="margin-top:10px">${svg}</div>
+    <div class="legend"><span><span class="dot d0"></span>${N(0)} won</span><span><span class="dot d1"></span>${N(1)} won</span><span class="muted">minutes per frame · – = not timed</span></div>
+    ${lines.map(l=>`<div class="sinfo" style="display:block;margin-top:8px">${l}</div>`).join('')}
+    <table class="tv mt" style="margin-top:10px"><tr><th></th><th><span class="dot d0"></span>${N(0)}</th><th><span class="dot d1"></span>${N(1)}</th></tr>
+      ${row('Avg length of frames won',aw(0),aw(1))}
+      ${row(`Won the long frames (${P.long})`,P.longWins[0],P.longWins[1])}</table>
+    <div class="muted" style="font-size:12px;margin-top:8px">Longest: ${P.longest.map(i=>`frame ${i+1} (${fmtM(ft[i])}, ${N(fr[i].w)})`).join(' · ')}<br>Quickest: frame ${P.quickest+1} (${fmtM(ft[P.quickest])}, ${N(fr[P.quickest].w)})</div>
+    <div class="muted" style="font-size:11px;margin-top:6px">Timed from when each frame was logged, so a late tap makes a frame look longer.</div></div>`;
+}
 function stripHTML(frames){
   // group into runs so 3+ on the bounce is obvious
   const runs=[]; frames.forEach((f,i)=>{ const r=runs[runs.length-1]; if(r&&r.w===f.w) r.f.push([f,i]); else runs.push({w:f.w,f:[[f,i]]}); });
@@ -1102,6 +1181,27 @@ function report(n){
     P.push(p4);
   }
 
+  // ---------- 4b: pace ----------
+  const PS=paceStats(n);
+  if(PS){
+    let pp='';
+    const sw=PS.games.map(G=>G.swing&&{...G.swing,g:G.g}).filter(Boolean).sort((a,b)=>(b.after-b.before)-(a.after-a.before))[0];
+    if(sw && sw.after-sw.before>2*60000){
+      const ch=1-sw.leader;
+      pp+=`The clock tells its own story. Once ${nm(sw.leader)} went ${Math.max(...sw.at)}–${Math.min(...sw.at)} up in the ${GL(sw.g).toLowerCase()}, the average frame went from ${fmtM(sw.before)} to ${fmtM(sw.after)}`;
+      pp+= sw.chaserWon>=Math.ceil(sw.n/2) ? `, and ${nm(ch)} took ${sw.chaserWon} of the next ${sw.n}. ${pick([`Gamesmanship? ${nm(ch)} will say he was just being careful.`,`Whether by design or not, the slow-down did its job.`,`Draw your own conclusions about who was slowing it down.`])} ` : `, but ${nm(sw.leader)} kept his head and still won ${sw.n-sw.chaserWon} of the next ${sw.n}. `;
+    } else if(sw && sw.before-sw.after>2*60000){
+      pp+=`Once ${nm(sw.leader)} went ${Math.max(...sw.at)}–${Math.min(...sw.at)} up in the ${GL(sw.g).toLowerCase()}, the frames got quicker, ${fmtM(sw.before)} down to ${fmtM(sw.after)}. `;
+    }
+    const a0=avgOf(PS.byWin[0]), a1=avgOf(PS.byWin[1]);
+    if(PS.long>=2){ const lw=PS.longWins[0]===PS.longWins[1]?-1:(PS.longWins[0]>PS.longWins[1]?0:1);
+      pp+= lw<0 ? `The long, scrappy frames were shared ${PS.longWins[0]}–${PS.longWins[1]}. ` : `${nm(lw)} won ${PS.longWins[lw]} of the ${PS.long} long frames, so the grind suited him. `; }
+    if(a0 && a1 && Math.abs(a0-a1)>90000){ const q=a0<a1?0:1; pp+=`${nm(q)}'s wins came quicker, averaging ${fmtM(q?a1:a0)} against ${fmtM(q?a0:a1)} for ${nm(1-q)}'s. `; }
+    const lf=PS.longest[0]; if(lf!=null && PS.ft[lf]>=15*60000) pp+=`The marathon was frame ${lf+1}, ${fmtM(PS.ft[lf])}, won by ${nm(n.frames[lf].w)}. `;
+    if(!pp) pp=`Frames averaged ${fmtM(PS.avg)} on the night. `;
+    P.push(pp.trim());
+  }
+
   // ---------- 5: magic ----------
   const m=[];
   has('gb').forEach(x=>m.push(`${nm(x.p)}'s golden break in frame ${x.i} had the whole club talking`));
@@ -1155,9 +1255,9 @@ function report(n){
   // boxes
   const star = w>=0 ? w : (c.pts[0]>=c.pts[1]?0:1);
   const moment = has('gb')[0]?`Golden break, ${nm(has('gb')[0].p)}` : has('c100')[0]?`Century, ${nm(has('c100')[0].p)}` : has('br')[0]||has('cb')[0]?`Break & run, ${nm((has('br')[0]||has('cb')[0]).p)}` : comeback?`${nm(w)}'s comeback` : c.best[run]>=3?`${nm(run)}'s ${c.best[run]}-frame run`:'';
-  return {kick, hl, sub, P, star, moment, venue, date:n.date};
+  return {kick, hl, sub, P, star, moment, venue, date:n.date, ver:2};
 }
-function paperOf(n){ if(n.paper) return n.paper; const r=report(n); if(n.ended && S.nights.includes(n)){ n.paper=r; clearTimeout(UI.paperSave); UI.paperSave=setTimeout(save,500); } return r; }
+function paperOf(n){ if(n.paper && (n.paper.ver===2 || !paceStats(n))) return n.paper; const r=report(n); if(n.ended && S.nights.includes(n)){ n.paper=r; clearTimeout(UI.paperSave); UI.paperSave=setTimeout(save,500); } return r; }
 function archiveCard(){
   const list=NF().filter(n=>n.frames.length).slice().reverse();
   if(!list.length) return '';
@@ -1237,6 +1337,7 @@ function viewNight(id){
     ${cmpRow('Bragging pts',`${c.pts[0]} v ${c.pts[1]}`,`${cc.pts[0]} v ${cc.pts[1]}`)}
     ${cmpRow('Frames played',n.frames.length,cn.frames.length)}
     ${cmpRow('Self ratings',n.rate?`${n.rate[0]||'–'} v ${n.rate[1]||'–'}`:'–',cn.rate?`${cn.rate[0]||'–'} v ${cn.rate[1]||'–'}`:'–')}</table></div>`:''}
+  ${paceCard(n)}
   ${snkCard(c.sn,'Snooker scoring')}
   <div class="card"><h3>Glory</h3>${hl.length?`<div class="list">${hl.map(h=>`<div class="li"><div>${h}</div></div>`).join('')}</div>`:'<div class="muted">No big moments this time.</div>'}</div>
   <div class="card"><h3>Hall of shame</h3>${sh.length?`<div class="list">${sh.map(h=>`<div class="li"><div>${h}</div></div>`).join('')}</div>`:'<div class="muted">Clean night. Suspicious.</div>'}</div>
@@ -1453,6 +1554,7 @@ function drawWorm(el){
       if(f.ch) bits.unshift('⚡ Challenge frame');
       if(bits.length) h+=`<span class="muted">${bits.join(' · ')}</span><br>`;
       h+=`Lead: <b style="display:inline">${esc(ld(lead[i]))}</b>`;
+      { const ft=frameTimes(n)[i-1]; if(ft!=null) h+=`<br><span class="muted">Frame took ${fmtM(ft)}</span>`; }
       if(f.by!=null && f.by>=0) h+=`<br><span class="muted">Logged by ${esc(S.names[f.by])} · ${clock(f.t)}</span>`; }
     if(cf) h+=`<br><span class="muted">${shortDate(cn.date)}: ${esc(ld(cl[i]))}</span>`;
     tip.innerHTML=h; tip.style.opacity=1;
